@@ -1,7 +1,7 @@
 //! The layout primitives the selector pages draw with: fitting text to a
-//! column budget, laying out the three-column title line, drawing a highlighted
-//! line into the frame buffer, and the small geometry helpers the pages share
-//! with the click handling.
+//! column budget, laying out the title line, drawing a highlighted line into
+//! the frame buffer, and the small geometry helpers the pages share with the
+//! click handling.
 
 mod column_span;
 mod title_column;
@@ -157,7 +157,7 @@ pub(crate) fn columns_line_highlighted(
     line
 }
 
-/// Lays out three cells into a single line that fits `total` columns.
+/// Lays out the cells into one line of `total` columns, with no highlighting.
 pub(crate) fn columns_line(english: &str, vietnamese: &str, chinese: &str, total: Width) -> String {
     columns_line_highlighted([(english, &[]), (vietnamese, &[]), (chinese, &[])], total)
         .into_iter()
