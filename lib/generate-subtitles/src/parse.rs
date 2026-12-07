@@ -368,8 +368,7 @@ pub fn parse_lyrics(content: &str) -> Result<Vec<SubtitleCue>, ParseLyricsError>
     resolve_cues(&events)
 }
 
-/// Locates a [`ParseLyricsErrorKind`] at `line_number`, forming the
-/// [`ParseLyricsError`] the parser returns.
+/// Locates a [`ParseLyricsErrorKind`] at `line_number`.
 fn at_line(line_number: LineNumber) -> impl Fn(ParseLyricsErrorKind) -> ParseLyricsError {
     move |kind| ParseLyricsError { line_number, kind }
 }
