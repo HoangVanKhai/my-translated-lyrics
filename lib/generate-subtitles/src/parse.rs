@@ -26,6 +26,7 @@ pub mod error;
 
 use crate::take::{take_leading_whitespace, take_non_whitespace};
 use core::iter::once;
+use derive_more::Display;
 use error::{
     AdditiveRegionError, ControlMarkerInRegion, CueTextReservedCharacter, EmptyAnnotation,
     EmptyCueBody, EmptyRegion, ExtraTextAfterControlMarker, InvalidTimestamp, MalformedHeader,
@@ -37,11 +38,33 @@ use error::{
 use lyrics_core::line_markers_descriptor::{MarkerName, ReservedMarker};
 use lyrics_core::timestamp::{TIMESTAMP_STR_LEN, TakeTimestampError, Timestamp};
 use pipe_trait::Pipe;
+use std::num::NonZeroUsize;
 use strum::EnumString;
 
 /// Indent width of a line that opens a new marker at the same start
 /// time as the cue immediately above.
 const TIMESTAMP_PREFIX_WIDTH: usize = TIMESTAMP_STR_LEN + 1;
+
+/// A one-based line number in a source file. It counts lines rather than
+/// characters, so it is not one of the indents or column widths the parser's
+/// diagnostics carry beside it.
+#[derive(Clone, Copy, Debug, Display, Eq, PartialEq)]
+pub struct LineNumber(NonZeroUsize);
+
+impl LineNumber {
+    /// Wraps `number`, the position of a line in a file counting from one.
+    pub fn new(number: NonZeroUsize) -> LineNumber {
+        LineNumber(number)
+    }
+
+    /// Convert a 0-based index into a line number.
+    pub fn from_index(index: usize) -> LineNumber {
+        NonZeroUsize::MIN
+            .checked_add(index)
+            .expect("a file holds no more lines than it has bytes")
+            .pipe(LineNumber)
+    }
+}
 
 /// A subtitle cue with a resolved end time, ready for rendering.
 ///
@@ -64,9 +87,9 @@ pub struct SubtitleCue {
 /// One marker-text pair within a [`SubtitleCue`].
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CuePart {
-    /// The leading marker token the line declared, for example `ttl`
-    /// in `ttl: 《Song》`.
-    pub marker: String,
+    /// The marker the line declared, for example `ttl` in
+    /// `ttl: 《Song》`.
+    pub marker: MarkerName,
     /// Cue text, with line breaks preserved between the opening line
     /// and any continuation lines.
     pub text: String,
@@ -79,8 +102,8 @@ pub struct CuePart {
 /// into the indent that positions it and the body that follows.
 #[derive(Clone, Copy)]
 struct Line<'a> {
-    /// One-based number of the line within the file.
-    number: usize,
+    /// Number of the line within the file.
+    number: LineNumber,
     /// How many ASCII spaces the line is indented by.
     indent: usize,
     /// The line with its indent removed. Never blank and never a
@@ -93,11 +116,11 @@ struct Line<'a> {
 struct Input<'a> {
     /// The unread text, always positioned at the start of a line.
     text: &'a str,
-    /// The number the next line carries.
-    number: usize,
+    /// Zero-based index of the next line.
+    index: usize,
     /// Line number of the `<additive>` enclosing the unread text, or
     /// `None` outside a region.
-    region: Option<usize>,
+    region: Option<LineNumber>,
 }
 
 impl<'a> Input<'a> {
@@ -106,14 +129,14 @@ impl<'a> Input<'a> {
     fn new(content: &'a str) -> Self {
         Input {
             text: content,
-            number: 1,
+            index: 0,
             region: None,
         }
     }
 
     /// The same position, read as the inside of the region opened at
     /// `opened_at`.
-    fn inside(self, opened_at: usize) -> Self {
+    fn inside(self, opened_at: LineNumber) -> Self {
         Input {
             region: Some(opened_at),
             ..self
@@ -139,10 +162,10 @@ impl<'a> Input<'a> {
             Some((raw, tail)) => (raw.strip_suffix('\r').unwrap_or(raw), tail),
             None => (self.text, ""),
         };
-        let number = self.number;
+        let number = LineNumber::from_index(self.index);
         let rest = Input {
             text: tail,
-            number: number + 1,
+            index: self.index + 1,
             ..self
         };
         if raw.trim().is_empty() || raw.trim_start().starts_with('#') {
@@ -268,7 +291,7 @@ fn is_closing_additive_tag(body: &str) -> bool {
 struct CueGroup {
     start: Timestamp,
     /// Line of the header that opened the group.
-    opened_at: usize,
+    opened_at: LineNumber,
     parts: Vec<CuePart>,
 }
 
@@ -347,7 +370,7 @@ pub fn parse_lyrics(content: &str) -> Result<Vec<SubtitleCue>, ParseLyricsError>
 
 /// Locates a [`ParseLyricsErrorKind`] at `line_number`, forming the
 /// [`ParseLyricsError`] the parser returns.
-fn at_line(line_number: usize) -> impl Fn(ParseLyricsErrorKind) -> ParseLyricsError {
+fn at_line(line_number: LineNumber) -> impl Fn(ParseLyricsErrorKind) -> ParseLyricsError {
     move |kind| ParseLyricsError { line_number, kind }
 }
 
@@ -453,7 +476,7 @@ fn parse_element_line(line: Line<'_>) -> Result<ElementLine<'_>, ParseLyricsErro
 /// it stood on, and `input` the tail that follows it.
 fn take_additive_region<'a>(
     input: Input<'a>,
-    opened_at: usize,
+    opened_at: LineNumber,
     previous_start: Option<Timestamp>,
 ) -> Result<(AdditiveRegion, Input<'a>), ParseLyricsError> {
     // The region built so far, which is `None` until its first cue
@@ -525,7 +548,7 @@ fn take_additive_region<'a>(
 /// the next element.
 fn take_cue_group<'a>(
     start: Timestamp,
-    opened_at: usize,
+    opened_at: LineNumber,
     header: PartHeader<'a>,
     input: Input<'a>,
 ) -> Result<(CueGroup, Input<'a>), ParseLyricsError> {
@@ -586,7 +609,7 @@ fn take_cue_part<'a>(
     let indent = continuation_indent(marker.as_str());
     let (text, input) = take_body(text.to_string(), input, indent, Continued::CueText)?;
     let part = CuePart {
-        marker: marker.into(),
+        marker,
         text,
         annotations: Vec::new(),
     };
@@ -698,7 +721,6 @@ impl<'a> PartHeader<'a> {
             .map_err(ParseLyricsErrorKind::InvalidMarkerName)?;
         if text.is_empty() {
             return marker
-                .pipe(String::from)
                 .pipe(EmptyCueBody)
                 .pipe(ParseLyricsErrorKind::EmptyCueBody)
                 .pipe(Err);
@@ -962,6 +984,8 @@ mod test_control_markers;
 mod test_cues;
 #[cfg(test)]
 mod test_event_order;
+#[cfg(test)]
+mod test_line_number;
 #[cfg(test)]
 mod test_line_shape;
 #[cfg(test)]
